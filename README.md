@@ -1,110 +1,147 @@
-## Run locally (VS Code + IntelliJ)
-
-Needs JDK 21, Node 20+ and MySQL 8 running on port 3306.
-
-1. Copy `.env.example` to `.env` (this folder). Set `MYSQL_PASSWORD`, `JWT_SECRET` (32+ random characters), `ADMIN_EMAIL`, `ADMIN_PASSWORD` and `GEMINI_API_KEY`.
-2. IntelliJ IDEA: open `backend/pom.xml` as a project, run `KrikbuzzApplication` (port 8080).
-3. VS Code: open `frontend`, run `npm install`, then `npm run dev`, and visit http://localhost:5173.
-
-Fans sign up in the app. The admin is created at startup from `ADMIN_EMAIL`/`ADMIN_PASSWORD`; log in with those to get the "Bowl next ball" control. Changing the password in `.env` and restarting updates it.
-
-Gemini is optional: on a bad key, wrong model or exhausted quota the app uses built-in fallbacks and logs the reason.
-
 # Krikbuzz Live
 
-Java 21 + Spring Boot 3 + MySQL 8, React + TypeScript + Tailwind, raw WebSocket, optional Gemini.
+A live cricket match centre: ball-by-ball scoring over WebSocket, over predictions, a leaderboard, fan chat
+with moderation, and questions answered from match data. The demo match (`id = demo`) runs in a loop.
 Teams and players are fictional.
 
-## What was verified
-| Item | Status |
-|---|---|
-| `scripts/core-check.sh`: scoring, scorecard totals, Ask answers and refusals, commentary guard, moderation list, replay/live race with 50 channels | **Run, passed** |
-| Redis fan-out, leader lease and shared rate limit against a real `redis-server` (`REDIS_PORT=6379 ./scripts/core-check.sh`) | **Run, passed** |
-| Spring/JPA sources | Type-checked against hand-written stand-ins only, **not** the real libraries |
-| UI in Chromium at 320, 390 and 1280 px, including offline reload, against a mock backend | Run with a substitute bundler and icon/router shims |
-| `mvn verify`, `npm run build`, MySQL, real REST/WebSocket server, Gemini, Docker, load and cluster tests | **Not run** (no package registry access where this was last edited) |
+**Stack:** Java 21, Spring Boot 3, MySQL 8, Redis (optional), React 18, TypeScript, Tailwind CSS, Vite,
+Gemini (optional). Design notes are in [ARCHITECTURE.md](ARCHITECTURE.md).
 
-Before submitting, run the commands under Tests and fix anything they report.
+## Setup
 
-## Run with Docker (one URL)
-    cp .env.example .env      # set MYSQL_PASSWORD, JWT_SECRET, ADMIN_PASSWORD
-    docker compose up --build # http://localhost:8080
+### Docker (app, MySQL and Redis)
+    cp .env.example .env              # fill in the values below
+    docker compose up --build         # http://localhost:8080
 
-## Run locally (JDK 21, Maven, Node 22, MySQL 8)
-    cp .env.example .env      # fill in
+### Without Docker
+Needs JDK 21, Maven, Node 22 and a running MySQL 8.
+
+    cp .env.example .env
     set -a; . ./.env; set +a
-    cd backend && mvn spring-boot:run
-    cd frontend && npm install && npm run dev   # http://localhost:5173
-The database and tables are created automatically. `GEMINI_API_KEY` is optional.
-The admin account is created at startup from `ADMIN_EMAIL` / `ADMIN_PASSWORD`.
+    cd backend && mvn spring-boot:run                 # API and WebSocket on :8080
+
+In a second terminal:
+
+    cd frontend && npm install && npm run dev         # http://localhost:5173
+
+The database and tables are created on first start.
+
+## .env.example
+    MYSQL_URL="jdbc:mysql://localhost:3306/krikbuzz?createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false"
+    MYSQL_USERNAME=root
+    MYSQL_PASSWORD=change-me
+    # at least 32 characters; e.g. openssl rand -base64 48
+    JWT_SECRET=
+    GEMINI_API_KEY=
+    GEMINI_MODEL=gemini-3.5-flash-lite
+    ADMIN_EMAIL=admin@example.com
+    ADMIN_PASSWORD=
+    # leave empty for a single instance; Docker Compose sets these itself
+    REDIS_HOST=
+    REDIS_PORT=
+    REDIS_PASSWORD=
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `MYSQL_URL`, `MYSQL_USERNAME`, `MYSQL_PASSWORD` | Yes | Database connection |
+| `JWT_SECRET` | Yes | Signs login tokens; startup fails below 32 bytes |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | For admin | Creates the admin account at startup |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | No | AI commentary, summary headline, moderation, intent mapping |
+| `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD` | No | Fan-out across instances |
+| `ALLOWED_ORIGINS` | On a live host | Comma-separated browser origins |
+| `PORT` | No | HTTP port, default 8080 |
+
+## Test logins
+For testing only. Never reuse these passwords elsewhere.
+
+| Role | Email | Password | How it is created |
+|---|---|---|---|
+| Admin | `admin@example.com` | `Admin@12345` | Put these in `ADMIN_EMAIL` and `ADMIN_PASSWORD` before starting |
+| Fan | `fan1@example.com` | `Fan@12345` | Sign up in the app, or run the command below |
+| Fan | `fan2@example.com` | `Fan@12345` | Same |
+
+    for n in 1 2; do
+      curl -s -X POST http://localhost:8080/api/auth/signup -H 'Content-Type: application/json' \
+        -d "{\"email\":\"fan$n@example.com\",\"password\":\"Fan@12345\",\"name\":\"Fan $n\"}"
+    done
+
+On a public deployment, use a different admin password and share it privately.
 
 ## API
-| Method and path | Auth | Notes |
+| Method and path | Access | Notes |
 |---|---|---|
-| GET /api/health | none | `{"status":"ok"}` |
-| POST /api/auth/signup, /login | none | returns `{token,user}`; password 8+ characters |
-| GET /api/matches | none | `{matches:[...]}` |
-| GET /api/matches/demo/balls?since=seq | none | `{balls:[...]}` |
-| POST .../predictions `{innings,over,bucket}` | Bearer | `over` is 1-20; 409 if locked or duplicate |
-| GET .../predictions/me | Bearer | your recent picks |
-| GET .../scorecard | none | batting, bowling and fall of wickets for the current game |
-| GET .../summary | none | last finished innings: 3 highlights and an optional AI headline |
-| GET .../leaderboard | none | `{leaderboard:[...]}` |
-| GET, POST .../chat `{text}` | POST: Bearer | 422 blocked, 429 limit |
-| POST .../ask `{question}` | Bearer | `{answer}` |
-| POST .../simulate | admin | bowls one ball now |
+| `GET /api/health` | Public | `{"status":"ok"}` |
+| `POST /api/auth/signup`, `/api/auth/login` | Public | Returns `{token, user}`; password of 8+ characters |
+| `GET /api/matches` | Public | `{matches: [...]}` |
+| `GET /api/matches/:id/balls?since=seq` | Public | `{balls: [...]}` |
+| `GET /api/matches/:id/scorecard`, `/summary` | Public | Current card; last finished innings |
+| `GET /api/matches/:id/leaderboard`, `/chat` | Public | Standings; recent messages |
+| `POST /api/matches/:id/predictions` `{innings, over, bucket}` | Fan | 409 if locked or repeated |
+| `GET /api/matches/:id/predictions/me` | Fan | Your recent picks |
+| `POST /api/matches/:id/chat` `{text}` | Fan | 422 blocked, 429 too fast |
+| `POST /api/matches/:id/ask` `{question}` | Fan | `{answer}` |
+| `POST /api/matches/:id/simulate` | Admin | Bowls one ball |
 
-WebSocket: `ws://localhost:8080/ws?matchId=demo&since=0`. Omitting `since` means live only.
-Message types: `ball`, `commentary`, `chat`, `leaderboard`, `summary`.
+Send the token as `Authorization: Bearer <token>`. WebSocket: `/ws?matchId=demo&since=<seq>`
+(leave out `since` for live only). Message types: `ball`, `commentary`, `chat`, `leaderboard`, `summary`.
+
+## Feature status
+"Written" means the code is in the project. "Checked" means it was actually run.
+
+| Requirement | Status | How far it was checked |
+|---|---|---|
+| M1 Auth and roles | Written | Spring tests not run |
+| M2 Live feed and scorecard | Written | Scoring and scorecard totals checked |
+| M3 Realtime and replay | Written | Replay ordering checked; real WebSocket load test not run |
+| M4 Predictions and leaderboard | Written | Points rules checked; locking and database not run |
+| M5 Chat, rate limit, moderation | Written | Limiter and block list checked; Gemini not run |
+| M6 AI commentary and Ask | Written | Rule-based answers and guard checked; Gemini not run |
+| M7 UI and accessibility | Written | Checked in Chromium with a mock backend; no screen reader test |
+| G1 Redis scale-out | Written | Redis client checked on a real server; two app instances not run |
+| G2 Innings summary | Written | Highlights checked; AI headline not run |
+| Bonus: offline scorecard | Written | Checked in Chromium with a mock backend |
+| Bonus: wicket alerts | Written | Not tested; only while the app is open, not server push |
+| Bonus: voice Ask | Written | Not tested; depends on browser support |
+| Live deployment | Not done | |
+
+`mvn verify`, `npm run build`, Docker, MySQL and the load tests have not yet been run on this version.
+Update the table after you run them.
 
 ## Tests
-    ./scripts/core-check.sh
-    cd backend && mvn verify                        # uses in-memory H2
+    ./scripts/core-check.sh                                   # core rules, JDK only
+    REDIS_PORT=6379 ./scripts/core-check.sh                   # also checks Redis (needs a local server)
+    cd backend && mvn verify                                  # unit and API tests on in-memory H2
     cd frontend && npm ci && npm run build
-    node scripts/load-test.mjs http://localhost:8080 50 30
+    node scripts/load-test.mjs http://localhost:8080 50 30    # 50 WebSocket clients
 
-## Features
-- Roles `fan` and `admin`, enforced on the server. BCrypt passwords, 12 hour JWT, login attempt limit.
-- Every ball is stored with a per-match sequence number. Extras are not legal balls.
-- Predictions lock under a database row lock, so this holds across instances.
-- Chat: 5 messages per 10 seconds; a local English/Hinglish block list, then Gemini if a key is set.
-- AI: every ball gets a line built from that ball; with `GEMINI_API_KEY` it is rewritten in the background and
-  rejected if it adds numbers, names or outcomes. Gemini is skipped while nobody is connected.
-- Extras: AI innings summary, Redis scale-out, offline scorecard (PWA), wicket alerts while the app is open
-  or in a background tab, voice Ask with a spoken reply.
+Two instances:
 
-## Scaling to two instances
-    docker compose --profile scale up --build     # :8080 and :8081 share MySQL and Redis
-    node scripts/cluster-test.mjs
-One instance holds a Redis lease and runs the simulator. If Redis drops, each instance serves its own sockets
-and fills missing balls from MySQL.
+    docker compose --profile scale up --build                 # :8080 and :8081
+    node scripts/cluster-test.mjs                             # after the match has bowled over 20 balls
 
-## Deploying for a live link
-Use any host that builds the `Dockerfile` and offers MySQL 8 (for example Railway, or a VM running Compose).
-Set `MYSQL_URL` (JDBC form), `MYSQL_USERNAME`, `MYSQL_PASSWORD`, `JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`,
-`GEMINI_API_KEY` and `ALLOWED_ORIGINS` (your public URL). The host must allow WebSockets and must not sleep,
-or the demo match stops. Then run `node scripts/load-test.mjs https://your-app 50 30`.
+## AI usage log
 
-## Walkthrough answers
-**How does a reconnecting fan get missed balls?** The client sends its last `seq`. The server registers the
-socket first (new messages are buffered), reads `seq > since` from MySQL, queues that history, then the buffer,
-dropping any `seq` already queued. Each socket has one queue and one sender thread. A cursor newer than the
-database is clamped so a reset cannot silence a client.
+### AI inside the product
+| Use | Model | What protects it |
+|---|---|---|
+| Ball commentary | Gemini | Built from one ball; output with unsupported numbers, names or outcomes is dropped |
+| Innings headline | Gemini | Dropped if it adds a number |
+| Chat moderation | Block list, then Gemini | Message treated as data; if Gemini fails, only the block list applies |
+| Ask the match | Rules, then Gemini for intent only | The server computes every figure; model text is never shown |
 
-**How is the AI stopped from inventing stats?** Ask answers are built in Java from stored balls. Gemini may only
-pick a fixed intent label for a question the rules do not recognise; its text is never shown. A question naming
-someone not in the match is refused. Commentary must pass a guard on numbers, names and outcome words. The guard
-is a filter, not a proof: an unusual invented phrase could still pass.
-
-**What breaks first at 100,000 fans?** Socket memory and outbound bandwidth on each instance, then MySQL replay
-queries during a mass reconnect. Next steps: more instances behind a load balancer (Redis fan-out exists), a
-recent-ball cache for replay and a separate simulator process. The client already jitters its reconnect delay.
+### AI used to build the project
+| Date | Tool | Work done | Checking |
+|---|---|---|---|
+| 27 Dec 2026 | Claude (Claude Sonnet 5.6) | Audit against the problem statement; backend fixes; scorecard, summary and Redis support; UI redesign; tests; these documents | As listed under Feature status |
+| _add date_ | _add any other tool you used_ | _what it did_ | _what you checked yourself_ |
 
 ## Known limitations
-- The Redis client has no TLS, so use a private-network Redis.
-- Ask rate limit and login limit are per instance; only the chat limit is shared through Redis.
-- Wicket alerts are browser notifications, not server Web Push: nothing arrives once the app is closed.
-- Predictions on overs never bowled (innings ended early) stay unscored.
-- Balls are never deleted, so `since=0` replay grows over time. Clear the table before a demo.
-- Run-outs, free hits and bowler quotas are not simulated. All wickets are credited to the bowler.
-- JWT is kept in localStorage; the schema uses Hibernate auto-update, not migrations.
+- With Redis on, Gemini commentary is requested even when no fan is connected, which uses quota.
+- If the simulator instance stops, another takes over only after about 7 to 10 seconds.
+- The two instances in Compose start close together; if the second fails on an empty database, start it again.
+- The Redis client has no TLS. Use Redis on a private network.
+- Ask and login limits are per instance; the chat limit is shared through Redis.
+- Balls are never deleted, so a replay from `since=0` keeps growing.
+- Predictions for overs that are never bowled stay unscored.
+- Run-outs, free hits and bowler quotas are not simulated.
+- The login token is kept in `localStorage`; the schema is managed by Hibernate, not migrations.
