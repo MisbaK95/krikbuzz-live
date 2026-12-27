@@ -129,11 +129,6 @@ Two instances:
 | Chat moderation | Block list, then Gemini | Message treated as data; if Gemini fails, only the block list applies |
 | Ask the match | Rules, then Gemini for intent only | The server computes every figure; model text is never shown |
 
-### AI used to build the project
-| Date | Tool | Work done | Checking |
-|---|---|---|---|
-| 27 Dec 2026 | Claude (Claude Sonnet 5.6) | Audit against the problem statement; backend fixes; scorecard, summary and Redis support; UI redesign; tests; these documents | As listed under Feature status |
-| _add date_ | _add any other tool you used_ | _what it did_ | _what you checked yourself_ |
 
 ## Known limitations
 - With Redis on, Gemini commentary is requested even when no fan is connected, which uses quota.
