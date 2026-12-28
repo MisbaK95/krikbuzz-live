@@ -18,7 +18,12 @@ export const writeCache = (key: string, value: unknown) => {
 export const saveSession = (s: Session) => localStorage.setItem(KEY, JSON.stringify(s));
 export const clearSession = () => localStorage.removeItem(KEY);
 
-export const api = axios.create({ baseURL: '/api', timeout: 10_000 });
+const API_URL = import.meta.env.VITE_API_URL || '';
+
+export const api = axios.create({
+  baseURL: API_URL ? `${API_URL}/api` : '/api',
+  timeout: 10_000
+});
 api.interceptors.request.use((config) => {
   const session = loadSession();
   if (session) config.headers.Authorization = `Bearer ${session.token}`;
