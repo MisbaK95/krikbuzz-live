@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, readCache, writeCache } from '../api';
+import { api, readCache, writeCache, WS_URL } from '../api';
 import { notifyWicket } from '../notify';
 import type { Ball, Chat, Row, Status, Summary } from '../types';
 
@@ -57,8 +57,7 @@ export function useLiveMatch(id: string) {
         return retry();
       }
       if (stopped) return;
-      const protocol = location.protocol === 'https:' ? 'wss' : 'ws';
-      socket = new WebSocket(`${protocol}://${location.host}/ws?matchId=${id}&since=${lastSeq}`);
+      socket = new WebSocket(`${WS_URL}?matchId=${id}&since=${lastSeq}`);
       socket.onopen = () => { delay = 500; heard = Date.now(); setStatus('live'); sideData(); };
       socket.onclose = retry;
       socket.onmessage = (event) => {
